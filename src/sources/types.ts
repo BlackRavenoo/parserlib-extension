@@ -35,6 +35,7 @@ export interface Source {
 
   readonly requestPatch?: (pageUrl: string) => RequestPatch;
 
+  resolveCoverUrl?(slug: string | undefined, token: string | null, coverUrl?: string): Promise<string | undefined>;
   fetchTitle(url: string, token: string | null): Promise<{ meta: TitleMeta; chapters: ChapterRef[] }>;
 
   fetchChapters(url: string, token: string | null): Promise<ChapterRef[]>;

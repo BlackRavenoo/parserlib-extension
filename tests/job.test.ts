@@ -9,6 +9,7 @@ import type { JobPlan } from "../src/lib/job-plan";
 import { storeAppendFile, takeAppendFile } from "../src/lib/append-file";
 import { ext } from "../src/lib/browser";
 import { getSource } from "../src/sources/registry";
+import { CdnlibsApi } from "../src/sources/cdnlibs";
 import { getExporter } from "../src/export/registry";
 import type { Book, ExportPageMetrics } from "../src/export/types";
 import fb2Exporter from "../src/export/fb2";
@@ -55,6 +56,7 @@ async function setup(t: TestContext, overrides: Partial<JobPlan> = {}) {
   const fetchChapter = t.mock.method(source, "fetchChapter", async (chapter: ChapterRef) => content(chapter));
   const fetchTitle = t.mock.method(source, "fetchTitle");
   const fetchChapters = t.mock.method(source, "fetchChapters");
+  const getManga = t.mock.method(CdnlibsApi.prototype, "getManga", async () => ({ id: 123, name: "Книга", rus_name: "Книга" }));
   const blob = new Blob(["готовая книга"], { type: "application/epub+zip" });
   const exportBook = t.mock.method(exporter, "export", async (_book: Book, _reportPages?: (pages: ExportPageMetrics) => void) => blob);
   const download = t.mock.method(ext.downloads, "download", async (_options: chrome.downloads.DownloadOptions) => 42);
@@ -71,7 +73,7 @@ async function setup(t: TestContext, overrides: Partial<JobPlan> = {}) {
   });
   return {
     plan, id, view, classes, metrics, session, source, exporter, blob,
-    fetchChapter, exportBook, download, waitForCompletion, createUrl, revokeUrl, fetch, warn,
+    fetchChapter, getManga, exportBook, download, waitForCompletion, createUrl, revokeUrl, fetch, warn,
     run: () => runJob(id, view),
   };
 }
@@ -114,6 +116,7 @@ test("job consumes its plan, preserves selected chapters and saves the exported 
   assert.equal(job.view.status.textContent, "Готово, файл сохранён. Вкладку можно закрыть.");
   assert.equal(job.classes.has("error"), false);
   assert.equal(job.fetch.mock.callCount(), 0);
+  assert.equal(job.getManga.mock.callCount(), 1);
 });
 
 test("job waits for each chapter before fetching the next and exporting", { timeout: 5000 }, async (t: TestContext): Promise<void> => {
@@ -380,20 +383,73 @@ test("job stops if EPUB inspection fails instead of downloading or replacing its
   assert.equal(job.download.mock.callCount(), 0);
 });
 
-for (const mime of ["image/png", null]) {
-  test(`job includes cover bytes with ${mime ?? "default MIME"} in the exported book`, async (t: TestContext): Promise<void> => {
-    const job = await setup(t, { meta: { id: "123", title: "Книга", coverUrl: "https://cover.cdnlibs.org/test.jpg" } });
+for (const { sourceKey, coverUrl, mime } of [
+  { sourceKey: "hentailib", coverUrl: "https://cover.hentaicdn.org/test.png", mime: "image/png" },
+  { sourceKey: "ranobelib", coverUrl: "https://cover.cdnlibs.org/test.jpg", mime: null },
+]) {
+  test(`${sourceKey} job includes cover bytes with ${mime ?? "default MIME"} in the exported book`, async (t: TestContext): Promise<void> => {
+    const job = await setup(t, { sourceKey, meta: { id: "123", title: "Книга", coverUrl } });
     job.fetch.mock.mockImplementation(async () => new Response(Uint8Array.of(1, 2, 3), {
       headers: mime ? { "content-type": mime } : {},
     }));
     await job.run();
     assert.deepEqual(job.fetch.mock.calls[0]!.arguments, [job.plan.meta.coverUrl]);
+    assert.equal(job.getManga.mock.callCount(), 0);
     assert.deepEqual(job.exportBook.mock.calls[0]!.arguments[0].coverImage, {
       data: Uint8Array.of(1, 2, 3), mime: mime ?? "image/jpeg",
     });
     assert.equal(job.warn.mock.callCount(), 0);
   });
 }
+
+for (const { sourceKey, siteId, knownCover } of [
+  { sourceKey: "mangalib", siteId: "1", knownCover: false },
+  { sourceKey: "ranobelib", siteId: "3", knownCover: false },
+  { sourceKey: "ranobelib", siteId: "3", knownCover: true },
+]) {
+  test(`${sourceKey} job downloads its cover from CDNLibs ${knownCover ? "using the plan URL" : "using title metadata"}`, async (t) => {
+    const coverPath = "/uploads/cover/test/cover/test.jpg?size=large";
+    const coverUrl = `https://cover.mangalib.me${coverPath}`;
+    const downloadUrl = `https://cover.cdnlibs.org${coverPath}`;
+    const metadataUrl = `https://api.cdnlibs.org/api/manga/${chapters[0]!.slug}?fields[]=teams&fields[]=authors`;
+    const job = await setup(t, {
+      sourceKey, meta: { id: "123", title: "Книга", ...(knownCover && { coverUrl }) },
+    });
+    job.getManga.mock.restore();
+    job.fetch.mock.mockImplementation(async (input, init) => {
+      if (input === metadataUrl) {
+        const headers = new Headers(init?.headers);
+        assert.equal(headers.get("Site-Id"), siteId);
+        assert.equal(headers.get("Authorization"), "Bearer test-token");
+        return Response.json({ data: { cover: { filename: "test.jpg", md: coverUrl } } });
+      }
+      assert.equal(input, downloadUrl);
+      assert.equal(init, undefined);
+      return new Response(Uint8Array.of(255, 216, 255), { headers: { "content-type": "image/jpeg" } });
+    });
+
+    await job.run();
+
+    assert.deepEqual(job.fetch.mock.calls.map(({ arguments: args }) => args[0]),
+      knownCover ? [downloadUrl] : [metadataUrl, downloadUrl]);
+    assert.deepEqual(job.exportBook.mock.calls[0]!.arguments[0].coverImage, {
+      data: Uint8Array.of(255, 216, 255), mime: "image/jpeg",
+    });
+    assert.equal(job.warn.mock.callCount(), 0);
+  });
+}
+
+test("job saves chapters when optional cover metadata is unavailable", async (t) => {
+  const job = await setup(t);
+  job.getManga.mock.mockImplementation(async () => { throw new Error("Метаданные недоступны."); });
+
+  await job.run();
+
+  assert.equal(job.fetch.mock.callCount(), 0);
+  assert.equal(job.exportBook.mock.calls[0]!.arguments[0].coverImage, undefined);
+  assert.equal(job.download.mock.callCount(), 1);
+  assert.equal(job.warn.mock.callCount(), 1);
+});
 
 for (const failure of ["http", "network", "body"] as const) {
   test(`job still saves chapters after a cover ${failure} failure`, async (t: TestContext): Promise<void> => {

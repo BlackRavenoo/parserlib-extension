@@ -117,17 +117,22 @@ export async function runJob(planId: string, view: JobView): Promise<void> {
   const downloaded = bookChapters.length;
 
   let coverImage: { data: Uint8Array; mime: string } | undefined;
-  if (!appendFile && plan.meta.coverUrl) {
+  if (!appendFile && (plan.meta.coverUrl || source.resolveCoverUrl)) {
     setStatus("Скачиваю обложку…", downloaded, chapters.length);
     try {
-      const res = await fetch(plan.meta.coverUrl);
-      if (res.ok) {
-        coverImage = {
-          data: new Uint8Array(await res.arrayBuffer()),
-          mime: res.headers.get("content-type") ?? "image/jpeg",
-        };
-      } else {
-        console.warn(`[parserlib] обложка не скачалась: HTTP ${res.status}`);
+      const coverUrl = source.resolveCoverUrl
+        ? await source.resolveCoverUrl(chapters[0]?.slug, plan.token, plan.meta.coverUrl)
+        : plan.meta.coverUrl;
+      if (coverUrl) {
+        const res = await fetch(coverUrl);
+        if (res.ok) {
+          coverImage = {
+            data: new Uint8Array(await res.arrayBuffer()),
+            mime: res.headers.get("content-type") ?? "image/jpeg",
+          };
+        } else {
+          console.warn(`[parserlib] обложка не скачалась: HTTP ${res.status}`);
+        }
       }
     } catch (err) {
       console.warn("[parserlib] обложка не скачалась", err);

@@ -237,6 +237,8 @@ const source: Source = {
 
   requestPatch: libSocialRequestPatch,
 
+  resolveCoverUrl: (slug, token, coverUrl) => api.resolveCoverUrl(SITE, slug, token, coverUrl),
+
   async fetchTitle(url: string, token: string | null): Promise<{ meta: TitleMeta; chapters: ChapterRef[] }> {
     const slug = extractSlug(url);
 

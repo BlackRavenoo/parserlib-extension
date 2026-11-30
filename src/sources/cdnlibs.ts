@@ -131,6 +131,17 @@ export class CdnlibsApi {
     return raw.data as MangaRow;
   }
 
+  async resolveCoverUrl(
+    site: SiteHeaders, slug: string | undefined, token: string | null, coverUrl?: string,
+  ): Promise<string | undefined> {
+    if (!coverUrl && slug) {
+      this.setAuth(token);
+      const { cover } = await this.getManga(site, slug);
+      coverUrl = cover?.default ?? cover?.md;
+    }
+    return coverUrl?.replace(/^https:\/\/cover\.mangalib\.me\//i, "https://cover.cdnlibs.org/");
+  }
+
   async getChapters(site: SiteHeaders, slug: string): Promise<ChapterRow[]> {
     const raw = await this.getJson(`${site.apiBaseUrl ?? API_URL}/${slug}/chapters`, site);
     if (!Array.isArray(raw?.data)) {
