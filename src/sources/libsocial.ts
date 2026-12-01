@@ -68,7 +68,7 @@ export function libSocialToken(): string | null {
 }
 
 export function libSocialTitle(): string | null {
-  const heading = document.querySelector("h1.anx_anz")?.textContent?.trim();
+  const heading = document.querySelector("div > h1 > span")?.textContent?.trim();
   if (heading) return heading;
 
   const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute("content");
