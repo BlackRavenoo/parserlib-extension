@@ -20,11 +20,11 @@ test("LibSocial treats absent, malformed, and incomplete auth sessions as anonym
   }
 });
 
-test("LibSocial prefers the trimmed DOM heading without querying metadata", (t: TestContext): void => {
+test("LibSocial reads and trims the DOM heading without relying on classes or metadata", (t: TestContext): void => {
   const querySelector = t.mock.fn(() => ({ textContent: "  Название книги\n" }));
   setGlobal(t, "document", { querySelector });
   assert.equal(libSocialTitle(), "Название книги");
-  assert.deepEqual(querySelector.mock.calls.map(({ arguments: args }) => args), [["h1.anx_anz"]]);
+  assert.deepEqual(querySelector.mock.calls.map(({ arguments: args }) => args), [["div > h1 > span"]]);
 });
 
 test("LibSocial extracts titles from Open Graph metadata when the heading is missing or empty", (t: TestContext): void => {
@@ -32,7 +32,7 @@ test("LibSocial extracts titles from Open Graph metadata when the heading is mis
   let ogTitle: string | null = null;
   setGlobal(t, "document", {
     querySelector: (selector: string) => {
-      if (selector === "h1.anx_anz") return heading;
+      if (selector === "div > h1 > span") return heading;
       assert.equal(selector, 'meta[property="og:title"]');
       return ogTitle === null ? null : { getAttribute: () => ogTitle };
     },
