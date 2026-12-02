@@ -196,6 +196,39 @@ test("RanobeLib keeps ProseMirror text and attachment images in source order", a
   assert.equal(imageRequests[0]?.init?.credentials, "include");
 });
 
+test("RanobeLib reports unsupported ProseMirror nodes once per chapter and preserves known text and breaks", async (t) => {
+  const log = t.mock.method(console, "log", () => {});
+  await withFetch(async (input) => {
+    assert.equal(String(input), `${apiBase}/chapter?${chapter.key}`);
+    return jsonResponse({ data: { branch_id: 12, content: {
+      type: "doc",
+      content: [
+        { type: "blockquote" },
+        { type: "paragraph", content: [
+          { type: "hardBreak" },
+          { type: "text", text: "До " },
+          { type: "mention", content: [{ type: "text", text: "узла" }] },
+          { type: "hardBreak" },
+        ] },
+        { type: "blockquote" },
+        {},
+        { type: "paragraph", content: [{ type: "text", text: "После" }] },
+      ],
+    } } });
+  }, async () => {
+    assert.deepEqual((await ranobelib.fetchChapter(chapter, null)).chunks, [
+      { kind: "text", text: "\nДо узла\n", styles: [], startsParagraph: true },
+      { kind: "text", text: "После", styles: [], startsParagraph: true },
+    ]);
+  });
+
+  assert.equal(log.mock.callCount(), 1);
+  const [message, issues] = log.mock.calls[0]!.arguments;
+  assert.ok(String(message).includes(chapter.title));
+  assert.match(String(message), /ProseMirror/);
+  assert.deepEqual(issues, { blockquote: 2, mention: 1, "узел без type": 1 });
+});
+
 class TestNode {
   static readonly TEXT_NODE = 3;
   nodeType = 1;
@@ -295,6 +328,37 @@ test("RanobeLib preserves HTML text styles, line breaks, and inline illustration
       ]);
     });
   });
+});
+
+test("RanobeLib reports unsupported HTML tags and distinguishes markup whitespace from explicit breaks", async (t) => {
+  const log = t.mock.method(console, "log", () => {});
+  await withDom([new TestElement("DIV", [
+    new TestElement("VIDEO"),
+    new TestText("Текст вне блока"),
+    new TestParagraph("P", [
+      new TestBreak("BR"),
+      new TestText("До\nпереноса "),
+      new TestElement("U", [new TestText("подчёркнуто")]),
+      new TestElement("SPAN", [new TestText(" и ")]),
+      new TestElement("U", [new TestText("ещё")]),
+      new TestBreak("BR"),
+    ]),
+  ])], async () => {
+    await withFetch(async (input) => {
+      assert.equal(String(input), `${apiBase}/chapter?${chapter.key}`);
+      return jsonResponse({ data: { branch_id: 12, content: "<div><video></video><p><br>Текст</p></div>" } });
+    }, async () => {
+      assert.deepEqual((await ranobelib.fetchChapter(chapter, null)).chunks, [
+        { kind: "text", text: "\nДо переноса подчёркнуто и ещё\n", styles: [], startsParagraph: true },
+      ]);
+    });
+  });
+
+  assert.equal(log.mock.callCount(), 1);
+  const [message, issues] = log.mock.calls[0]!.arguments;
+  assert.ok(String(message).includes(chapter.title));
+  assert.match(String(message), /HTML/);
+  assert.deepEqual(issues, { "<video>": 1, "текст вне абзаца": 1, "<u>": 2 });
 });
 
 test("RanobeLib rejects missing, empty, and unrecognized chapter content", async () => {

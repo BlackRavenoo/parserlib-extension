@@ -6,6 +6,10 @@ import { libSocialTitle, libSocialToken, libSocialRequestPatch } from "./libsoci
 
 const SLUG_RE = /ranobelib\.me\/\w+\/(?:(?:book|manga)\/)?(\d+--[a-z0-9_-]+)(?=[/?#]|$)/;
 const SITE_ORIGIN = "https://ranobelib.me";
+const HTML_BLOCK_CONTAINERS = new Set(["article", "body", "div", "main", "section"]);
+const HTML_INLINE_TAGS = new Set(["b", "em", "i", "span", "strong"]);
+const LEADING_INLINE_WHITESPACE = /^[^\S\r\n]+/;
+const TRAILING_INLINE_WHITESPACE = /[^\S\r\n]+$/;
 
 const SITE: SiteHeaders = { siteId: "3", service: "ranobelib" };
 const api = new CdnlibsApi();
@@ -34,6 +38,8 @@ interface TextRun {
   styles: TextStyle[];
 }
 
+type ReportUnsupportedNode = (name: string) => void;
+
 function addTextRun(runs: TextRun[], text: string, styles: TextStyle[]): void {
   if (!text) return;
   const previous = runs[runs.length - 1];
@@ -48,14 +54,13 @@ function trimTextRuns(runs: TextRun[]): TextRun[] {
   const result = runs.filter((run) => run.text.length > 0).map((run) => ({ ...run }));
   const first = result[0];
   const last = result[result.length - 1];
-  if (first) first.text = first.text.trimStart();
-  if (last) last.text = last.text.trimEnd();
+  if (first) first.text = first.text.replace(LEADING_INLINE_WHITESPACE, "");
+  if (last) last.text = last.text.replace(TRAILING_INLINE_WHITESPACE, "");
   return result.filter((run) => run.text.length > 0);
 }
 
-function htmlStyles(element: Element, inherited: TextStyle[]): TextStyle[] {
+function htmlStyles(tag: string, inherited: TextStyle[]): TextStyle[] {
   const styles = new Set(inherited);
-  const tag = element.tagName.toLowerCase();
   if (tag === "em" || tag === "i") styles.add("emphasis");
   if (tag === "strong" || tag === "b") styles.add("strong");
   return [...styles];
@@ -88,7 +93,16 @@ function parseProseMirrorStyles(marks: any, inherited: TextStyle[]): TextStyle[]
   return [...styles];
 }
 
-function collectProseMirrorText(node: any, runs: TextRun[], inherited: TextStyle[] = []): void {
+function nodeTypeName(type: unknown): string {
+  return typeof type === "string" && type.length > 0 ? type : "узел без type";
+}
+
+function collectProseMirrorText(
+  node: any,
+  runs: TextRun[],
+  reportUnsupported: ReportUnsupportedNode | undefined,
+  inherited: TextStyle[] = []
+): void {
   const styles = parseProseMirrorStyles(node?.marks, inherited);
   if (node?.type === "text") {
     addTextRun(runs, typeof node.text === "string" ? node.text : "", styles);
@@ -99,11 +113,12 @@ function collectProseMirrorText(node: any, runs: TextRun[], inherited: TextStyle
     return;
   }
 
+  if (node?.type !== "paragraph" && node?.type !== "heading") reportUnsupported?.(nodeTypeName(node?.type));
   const content = Array.isArray(node?.content) ? node.content : [];
-  for (const child of content) collectProseMirrorText(child, runs, styles);
+  for (const child of content) collectProseMirrorText(child, runs, reportUnsupported, styles);
 }
 
-async function parseHtmlToChunks(html: string): Promise<DataChunk[]> {
+async function parseHtmlToChunks(html: string, reportUnsupported: ReportUnsupportedNode): Promise<DataChunk[]> {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const chunks: DataChunk[] = [];
 
@@ -129,24 +144,29 @@ async function parseHtmlToChunks(html: string): Promise<DataChunk[]> {
     };
     const visit = async (node: Node, inherited: TextStyle[]): Promise<void> => {
       if (node.nodeType === Node.TEXT_NODE) {
-        addTextRun(runs, node.nodeValue ?? "", inherited);
+        addTextRun(runs, (node.nodeValue ?? "").replace(/\r\n?|\n/g, " "), inherited);
       } else if (node instanceof HTMLBRElement) {
         addTextRun(runs, "\n", inherited);
       } else if (node instanceof HTMLImageElement) {
         flushText();
         await addImage(node, blockChunks);
       } else {
-        const styles = node instanceof Element ? htmlStyles(node, inherited) : inherited;
+        let styles = inherited;
+        if (node instanceof Element) {
+          const tag = node.tagName.toLowerCase();
+          if (!HTML_INLINE_TAGS.has(tag)) reportUnsupported(`<${tag}>`);
+          styles = htmlStyles(tag, inherited);
+        }
         for (const child of node.childNodes) await visit(child, styles);
       }
     };
-    await visit(block, []);
+    for (const child of block.childNodes) await visit(child, []);
     flushText();
 
     const first = blockChunks[0];
     const last = blockChunks[blockChunks.length - 1];
-    if (first?.kind === "text") first.text = first.text.trimStart();
-    if (last?.kind === "text") last.text = last.text.trimEnd();
+    if (first?.kind === "text") first.text = first.text.replace(LEADING_INLINE_WHITESPACE, "");
+    if (last?.kind === "text") last.text = last.text.replace(TRAILING_INLINE_WHITESPACE, "");
     let startsParagraph = true;
     for (const chunk of blockChunks) {
       if (chunk.kind === "text") {
@@ -168,6 +188,12 @@ async function parseHtmlToChunks(html: string): Promise<DataChunk[]> {
     } else if (node instanceof HTMLImageElement) {
       await addImage(node, chunks);
     } else {
+      if (node instanceof Element) {
+        const tag = node.tagName.toLowerCase();
+        if (!HTML_BLOCK_CONTAINERS.has(tag)) reportUnsupported(`<${tag}>`);
+      } else if (node.nodeType === Node.TEXT_NODE && node.nodeValue?.trim()) {
+        reportUnsupported("текст вне абзаца");
+      }
       for (const child of node.childNodes) await visitBlocks(child);
     }
   };
@@ -178,19 +204,21 @@ async function parseHtmlToChunks(html: string): Promise<DataChunk[]> {
 
 export async function parseProseMirrorToChunks(
   doc: any,
-  attachments: Map<string, string>
+  attachments: Map<string, string>,
+  reportUnsupported?: ReportUnsupportedNode
 ): Promise<DataChunk[]> {
   const chunks: DataChunk[] = [];
+  if (doc?.type !== "doc") reportUnsupported?.(nodeTypeName(doc?.type));
   const content = Array.isArray(doc?.content) ? doc.content : [];
 
   for (const node of content) {
     if (node?.type === "paragraph") {
       const runs: TextRun[] = [];
-      collectProseMirrorText(node, runs);
+      collectProseMirrorText(node, runs, reportUnsupported);
       chunks.push(...textChunksFromRuns(runs));
     } else if (node?.type === "heading") {
       const runs: TextRun[] = [];
-      collectProseMirrorText(node, runs);
+      collectProseMirrorText(node, runs, reportUnsupported);
       chunks.push(...textChunksFromRuns(runs, validHeadingLevel(node?.attrs?.level)));
     } else if (node?.type === "image") {
       const images = Array.isArray(node?.attrs?.images) ? node.attrs.images : [];
@@ -200,6 +228,8 @@ export async function parseProseMirrorToChunks(
         const image = await api.getImageByUrl(absolute(url));
         chunks.push({ kind: "image", data: image.data, mime: image.mime });
       }
+    } else {
+      reportUnsupported?.(nodeTypeName(node?.type));
     }
   }
 
@@ -259,28 +289,37 @@ const source: Source = {
     const data = await api.getChapterData(SITE, chapter.slug, chapter.key);
     const content = data.content;
 
-    if (typeof content === "string") {
-      const chunks = await parseHtmlToChunks(content);
-      if (chunks.length === 0) {
-        throw new Error(`Глава «${chapter.title}» не содержит ни текста, ни иллюстраций.`);
-      }
-      return { chunks };
-    }
-
-    if (content && typeof content === "object") {
-      const attachments = new Map(
-        (data.attachments ?? []).map((a) => [a.name, a.url])
+    const isHtml = typeof content === "string";
+    if (!isHtml && (!content || typeof content !== "object")) {
+      throw new Error(
+        `Глава «${chapter.title}»: не удалось распознать формат содержимого (${typeof content}).`
       );
-      const chunks = await parseProseMirrorToChunks(content, attachments);
+    }
+
+    const unsupported = new Map<string, number>();
+    const reportUnsupported = (name: string) => {
+      unsupported.set(name, (unsupported.get(name) ?? 0) + 1);
+    };
+    try {
+      const chunks = isHtml
+        ? await parseHtmlToChunks(content, reportUnsupported)
+        : await parseProseMirrorToChunks(
+          content,
+          new Map((data.attachments ?? []).map((a) => [a.name, a.url])),
+          reportUnsupported
+        );
       if (chunks.length === 0) {
         throw new Error(`Глава «${chapter.title}» не содержит ни текста, ни иллюстраций.`);
       }
       return { chunks };
+    } finally {
+      if (unsupported.size > 0) {
+        console.log(
+          `[parserlib] RanobeLib, глава «${chapter.title}» (${chapter.slug}, ${chapter.key}): неподдерживаемые узлы ${isHtml ? "HTML" : "ProseMirror"}`,
+          Object.fromEntries(unsupported)
+        );
+      }
     }
-
-    throw new Error(
-      `Глава «${chapter.title}»: не удалось распознать формат содержимого (${typeof content}).`
-    );
   },
 };
 

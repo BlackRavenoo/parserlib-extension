@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ext } from "../src/lib/browser";
-import { tokenFingerprint } from "../src/lib/popup-cache";
 import mangalib from "../src/sources/mangalib";
 import { mockSession, setGlobal } from "./helpers/extension";
 import { Element, popupElements } from "./helpers/popup";
@@ -13,11 +12,6 @@ test("MangaLib popup reads the DOM heading even when Open Graph contains the sit
   const title = "Система всемогущего дизайнера";
   const elements = popupElements();
   const session = mockSession(t);
-  session.stored.set("popup-data:5", {
-    identity: JSON.stringify(["volumes-v1", "mangalib", slug, "123456", await tokenFingerprint(null)]),
-    meta: { id: "89959", title: siteTitle },
-    chapters: [{ id: 1, slug, volume: "1", title: "Глава 1", key: "number=1&volume=1" }],
-  });
 
   setGlobal(t, "document", {
     getElementById: (id: string) => elements[id],
