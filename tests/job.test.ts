@@ -98,7 +98,7 @@ test("job consumes its plan, preserves selected chapters and saves the exported 
   await job.run();
 
   assert.equal(job.session.stored.size, 0);
-  assert.deepEqual(job.fetchChapter.mock.calls.map(({ arguments: args }) => args), chapters.map((chapter) => [chapter, "test-token"]));
+  assert.deepEqual(job.fetchChapter.mock.calls.map(({ arguments: args }) => args), chapters.map((chapter) => [chapter, "test-token", undefined]));
   assert.deepEqual(job.exportBook.mock.calls[0]!.arguments[0], {
     title: job.plan.meta.title,
     author: job.plan.meta.author,
@@ -287,7 +287,7 @@ test("job appends missing chapters including gaps and passes the original EPUB t
   assert.equal(job.metrics.at(-1)?.originalFileBytes, job.original.size);
   assert.equal(job.metrics.at(-1)?.imageBytes, 2);
   assert.equal(job.metrics.at(-1)?.assembly?.outputBytes, job.blob.size);
-  assert.deepEqual(job.fetchChapter.mock.calls.map(({ arguments: args }) => args), [chapters[0], chapters[2]].map((chapter) => [chapter, "test-token"]));
+  assert.deepEqual(job.fetchChapter.mock.calls.map(({ arguments: args }) => args), [chapters[0], chapters[2]].map((chapter) => [chapter, "test-token", undefined]));
   assert.equal(job.inspect.mock.callCount(), 1);
   const [file, title] = job.inspect.mock.calls[0]!.arguments;
   assert.equal(title, job.plan.meta.title);
@@ -438,6 +438,42 @@ for (const { sourceKey, siteId, knownCover } of [
     assert.equal(job.warn.mock.callCount(), 0);
   });
 }
+
+test("RanobeLib job omits chapter illustrations and still exports the cover", async (t) => {
+  const coverUrl = "https://cover.cdnlibs.org/test.jpg";
+  const selected = chapters[0]!;
+  const chapterUrl = `https://api.cdnlibs.org/api/manga/${selected.slug}/chapter?${selected.key}`;
+  const job = await setup(t, {
+    chapters: [selected],
+    skipIllustrations: true,
+    meta: { id: "123", title: "Книга", coverUrl },
+  });
+  job.fetchChapter.mock.restore();
+  job.fetch.mock.mockImplementation(async (input) => {
+    if (input === coverUrl) return new Response(Uint8Array.of(255, 216, 255));
+    assert.equal(input, chapterUrl);
+    return Response.json({ data: {
+      branch_id: 4,
+      attachments: [{ name: "picture", url: "/picture.jpg" }],
+      content: { type: "doc", content: [
+        { type: "paragraph", content: [{ type: "text", text: "Текст главы" }] },
+        { type: "image", attrs: { images: [{ image: "picture" }] } },
+      ] },
+    } });
+  });
+
+  await job.run();
+
+  assert.deepEqual(job.fetch.mock.calls.map(({ arguments: [url] }) => url), [chapterUrl, coverUrl]);
+  const book = job.exportBook.mock.calls[0]!.arguments[0];
+  assert.deepEqual(book.coverImage, { data: Uint8Array.of(255, 216, 255), mime: "image/jpeg" });
+  assert.deepEqual(book.chapters, [{
+    id: selected.id,
+    title: selected.title,
+    chunks: [{ kind: "text", text: "Текст главы", styles: [], startsParagraph: true }],
+  }]);
+  assert.equal(job.download.mock.callCount(), 1);
+});
 
 test("job saves chapters when optional cover metadata is unavailable", async (t) => {
   const job = await setup(t);

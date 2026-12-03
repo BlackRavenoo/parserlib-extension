@@ -28,9 +28,11 @@ export function popupElements() {
   const elements = Object.fromEntries([
     "settings-form", "format", "branch", "volumes", "volumes-all", "volume-list", "start", "source", "status",
     "range-from", "range-to", "chapter-count", "append-option", "append-enabled", "append-file-row", "append-file",
+    "illustration-option", "skip-illustrations",
     "settings-toggle", "preferences", "download-view", "show-metrics", "preferences-status",
   ].map((id) => [id, new Element()]));
   elements.preferences!.hidden = true;
+  elements["illustration-option"]!.hidden = true;
   elements["show-metrics"]!.disabled = true;
   return elements;
 }

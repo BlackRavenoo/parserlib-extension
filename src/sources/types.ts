@@ -22,6 +22,10 @@ export interface ChapterContent {
   chunks: DataChunk[];
 }
 
+export interface ChapterFetchOptions {
+  skipIllustrations?: boolean;
+}
+
 export interface Source {
   readonly key: string;
   readonly kind: "manga" | "novel";
@@ -40,5 +44,5 @@ export interface Source {
 
   fetchChapters(url: string, token: string | null): Promise<ChapterRef[]>;
 
-  fetchChapter(chapter: ChapterRef, token: string | null): Promise<ChapterContent>;
+  fetchChapter(chapter: ChapterRef, token: string | null, options?: ChapterFetchOptions): Promise<ChapterContent>;
 }

@@ -45,6 +45,7 @@ export async function runJob(planId: string, view: JobView): Promise<void> {
   const plan = await takeJobPlan(planId);
   if (!plan) throw new Error("Не найдены параметры загрузки. Вернитесь в popup и запустите её снова.");
   const showMetrics = plan.showMetrics === true;
+  const chapterOptions = plan.skipIllustrations === true ? { skipIllustrations: true } : undefined;
   if (plan.branchId !== undefined && plan.chapters.some((chapter) => {
     const requestedBranch = new URLSearchParams(chapter.key).get("branch_id");
     return (chapter.branchId ?? null) !== plan.branchId ||
@@ -91,7 +92,7 @@ export async function runJob(planId: string, view: JobView): Promise<void> {
     setStatus(`Скачиваю главы: ${i + 1}/${chapters.length}`, i, chapters.length);
 
     try {
-      const content = await source.fetchChapter(chapterRef, plan.token);
+      const content = await source.fetchChapter(chapterRef, plan.token, chapterOptions);
       bookChapters.push({ id: chapterRef.id, title: chapterRef.title, chunks: content.chunks });
       if (showMetrics) {
         for (const chunk of content.chunks) {

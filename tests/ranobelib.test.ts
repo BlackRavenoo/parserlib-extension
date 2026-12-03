@@ -168,6 +168,7 @@ test("RanobeLib keeps ProseMirror text and attachment images in source order", a
                 { type: "text", text: "с курсивом", marks: [{ type: "italic" }] },
                 { type: "text", text: " и " },
                 { type: "text", text: "жирный", marks: [{ type: "bold" }] },
+                { type: "hardBreak" },
               ] },
               { type: "image", attrs: { images: [{ image: "missing" }, { image: "illustration" }] } },
               { type: "paragraph", content: [{ type: "text", text: "Конец" }] },
@@ -180,15 +181,24 @@ test("RanobeLib keeps ProseMirror text and attachment images in source order", a
     assert.equal(url, imageUrl);
     return new Response(Uint8Array.of(1, 2, 3).buffer, { headers: { "content-type": "image/png" } });
   }, async () => {
-    assert.deepEqual((await ranobelib.fetchChapter(chapter, "secret-token")).chunks, [
+    const textChunks = [
       { kind: "text", text: "Начало", styles: [], startsParagraph: true, headingLevel: 2 },
       { kind: "text", text: "Часть 1", styles: [], startsParagraph: true, headingLevel: 3 },
       { kind: "text", text: "Текст ", styles: [], startsParagraph: true },
       { kind: "text", text: "с курсивом", styles: ["emphasis"], startsParagraph: false },
       { kind: "text", text: " и ", styles: [], startsParagraph: false },
       { kind: "text", text: "жирный", styles: ["strong"], startsParagraph: false },
+      { kind: "text", text: "\n", styles: [], startsParagraph: false },
+    ];
+    const lastParagraph = { kind: "text", text: "Конец", styles: [], startsParagraph: true };
+    assert.deepEqual((await ranobelib.fetchChapter(chapter, "secret-token")).chunks, [
+      ...textChunks,
       { kind: "image", data: Uint8Array.of(1, 2, 3), mime: "image/png" },
-      { kind: "text", text: "Конец", styles: [], startsParagraph: true },
+      lastParagraph,
+    ]);
+    assert.deepEqual((await ranobelib.fetchChapter(chapter, "secret-token", { skipIllustrations: true })).chunks, [
+      ...textChunks,
+      lastParagraph,
     ]);
   });
   assert.equal(imageRequests.length, 1);
@@ -270,6 +280,12 @@ async function withDom<T>(nodes: TestElement[], run: () => Promise<T>): Promise<
     }
   }
   const classes = {
+    document: {
+      createElement(tag: string) {
+        assert.equal(tag, "template");
+        return { innerHTML: "", content: new TestNode(nodes) };
+      },
+    },
     Node: TestNode,
     Element: TestElement,
     HTMLParagraphElement: TestParagraph,
@@ -382,7 +398,7 @@ test("RanobeLib rejects missing, empty, and unrecognized chapter content", async
   });
 });
 
-test("RanobeLib preserves text and nested styles around images inside HTML blocks", async () => {
+test("RanobeLib preserves text and nested styles around HTML illustrations in both modes", async () => {
   const src = "/uploads/inline.jpg";
   const nodes = [new TestElement("DIV", [
     new TestParagraph("P", [
@@ -390,7 +406,7 @@ test("RanobeLib preserves text and nested styles around images inside HTML block
       new TestElement("EM", [new TestText("курсив "), new TestImage(src), new TestText(" после")]),
       new TestElement("STRONG", [new TestText(" конец ")]),
     ]),
-    new TestHeading("H2", [new TestImage(src), new TestText("Заголовок")]),
+    new TestHeading("H2", [new TestImage(src), new TestText("Заголовок"), new TestBreak("BR"), new TestText("Продолжение")]),
     new TestParagraph("P", [new TestText("   ")]),
   ])];
   let images = 0;
@@ -410,11 +426,38 @@ test("RanobeLib preserves text and nested styles around images inside HTML block
         { kind: "text", text: " после", styles: ["emphasis"], startsParagraph: true },
         { kind: "text", text: " конец", styles: ["strong"], startsParagraph: false },
         { kind: "image", data: Uint8Array.of(2), mime: "image/jpeg" },
-        { kind: "text", text: "Заголовок", styles: [], startsParagraph: true, headingLevel: 2 },
+        { kind: "text", text: "Заголовок\nПродолжение", styles: [], startsParagraph: true, headingLevel: 2 },
+      ]);
+      assert.deepEqual((await ranobelib.fetchChapter(chapter, null, { skipIllustrations: true })).chunks, [
+        { kind: "text", text: "До ", styles: [], startsParagraph: true },
+        { kind: "text", text: "курсив  после", styles: ["emphasis"], startsParagraph: false },
+        { kind: "text", text: " конец", styles: ["strong"], startsParagraph: false },
+        { kind: "text", text: "Заголовок\nПродолжение", styles: [], startsParagraph: true, headingLevel: 2 },
       ]);
     });
   });
   assert.equal(images, 2);
+});
+
+test("RanobeLib keeps illustration-only chapters but rejects empty content in text mode", async () => {
+  const src = "/uploads/inline.jpg";
+  const attachments = [{ name: "picture", url: src }];
+  const image = { type: "image", attrs: { images: [{ image: "picture" }] } };
+  for (const content of ["<img src='/uploads/inline.jpg'>", { type: "doc", content: [image] }, { type: "doc", content: [] }]) {
+    await withDom([new TestImage(src)], async () => {
+      await withFetch(async (input) => {
+        assert.equal(String(input), `${apiBase}/chapter?${chapter.key}`);
+        return jsonResponse({ data: { branch_id: 12, content, attachments } });
+      }, async () => {
+        const result = ranobelib.fetchChapter(chapter, null, { skipIllustrations: true });
+        if (typeof content !== "string" && content.content.length === 0) {
+          await assert.rejects(result, /не содержит ни текста, ни иллюстраций/);
+        } else {
+          assert.deepEqual(await result, { chunks: [] });
+        }
+      });
+    });
+  }
 });
 
 test("RanobeLib propagates failures of images inside HTML paragraphs", async () => {

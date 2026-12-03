@@ -1,4 +1,4 @@
-import type { ChapterContent, ChapterRef, Source, TitleMeta } from "./types";
+import type { ChapterContent, ChapterFetchOptions, ChapterRef, Source, TitleMeta } from "./types";
 import type { DataChunk, TextStyle } from "../core/models";
 import { CdnlibsApi, chapterRefs } from "./cdnlibs";
 import type { SiteHeaders } from "./cdnlibs";
@@ -39,6 +39,12 @@ interface TextRun {
 }
 
 type ReportUnsupportedNode = (name: string) => void;
+type AddIllustration = (src: string, chunks: DataChunk[]) => Promise<void>;
+
+async function downloadIllustration(src: string, chunks: DataChunk[]): Promise<void> {
+  const { data, mime } = await api.getImageByUrl(absolute(src));
+  chunks.push({ kind: "image", data, mime });
+}
 
 function addTextRun(runs: TextRun[], text: string, styles: TextStyle[]): void {
   if (!text) return;
@@ -118,15 +124,25 @@ function collectProseMirrorText(
   for (const child of content) collectProseMirrorText(child, runs, reportUnsupported, styles);
 }
 
-async function parseHtmlToChunks(html: string, reportUnsupported: ReportUnsupportedNode): Promise<DataChunk[]> {
-  const doc = new DOMParser().parseFromString(html, "text/html");
+async function parseHtmlToChunks(
+  html: string,
+  reportUnsupported: ReportUnsupportedNode,
+  addIllustration: AddIllustration,
+  skipIllustrations: boolean
+): Promise<DataChunk[]> {
+  let root: Node;
+  if (skipIllustrations) {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    root = template.content;
+  } else {
+    root = new DOMParser().parseFromString(html, "text/html").body;
+  }
   const chunks: DataChunk[] = [];
 
   const addImage = async (node: HTMLImageElement, target: DataChunk[]): Promise<void> => {
     const src = node.getAttribute("src");
-    if (!src) return;
-    const image = await api.getImageByUrl(absolute(src));
-    target.push({ kind: "image", data: image.data, mime: image.mime });
+    if (src) await addIllustration(src, target);
   };
 
   const parseBlock = async (block: Element, headingLevel?: number): Promise<void> => {
@@ -148,7 +164,7 @@ async function parseHtmlToChunks(html: string, reportUnsupported: ReportUnsuppor
       } else if (node instanceof HTMLBRElement) {
         addTextRun(runs, "\n", inherited);
       } else if (node instanceof HTMLImageElement) {
-        flushText();
+        if (!skipIllustrations) flushText();
         await addImage(node, blockChunks);
       } else {
         let styles = inherited;
@@ -197,7 +213,7 @@ async function parseHtmlToChunks(html: string, reportUnsupported: ReportUnsuppor
       for (const child of node.childNodes) await visitBlocks(child);
     }
   };
-  await visitBlocks(doc.body);
+  for (const child of root.childNodes) await visitBlocks(child);
 
   return chunks;
 }
@@ -205,7 +221,8 @@ async function parseHtmlToChunks(html: string, reportUnsupported: ReportUnsuppor
 export async function parseProseMirrorToChunks(
   doc: any,
   attachments: Map<string, string>,
-  reportUnsupported?: ReportUnsupportedNode
+  reportUnsupported?: ReportUnsupportedNode,
+  addIllustration: AddIllustration = downloadIllustration
 ): Promise<DataChunk[]> {
   const chunks: DataChunk[] = [];
   if (doc?.type !== "doc") reportUnsupported?.(nodeTypeName(doc?.type));
@@ -224,9 +241,7 @@ export async function parseProseMirrorToChunks(
       const images = Array.isArray(node?.attrs?.images) ? node.attrs.images : [];
       for (const item of images) {
         const url = attachments.get(item?.image);
-        if (!url) continue;
-        const image = await api.getImageByUrl(absolute(url));
-        chunks.push({ kind: "image", data: image.data, mime: image.mime });
+        if (url) await addIllustration(url, chunks);
       }
     } else {
       reportUnsupported?.(nodeTypeName(node?.type));
@@ -284,7 +299,7 @@ const source: Source = {
     return fetchChapters(extractSlug(url), token);
   },
 
-  async fetchChapter(chapter: ChapterRef, token: string | null): Promise<ChapterContent> {
+  async fetchChapter(chapter: ChapterRef, token: string | null, options?: ChapterFetchOptions): Promise<ChapterContent> {
     api.setAuth(token);
     const data = await api.getChapterData(SITE, chapter.slug, chapter.key);
     const content = data.content;
@@ -300,15 +315,21 @@ const source: Source = {
     const reportUnsupported = (name: string) => {
       unsupported.set(name, (unsupported.get(name) ?? 0) + 1);
     };
+    const skipIllustrations = options?.skipIllustrations === true;
+    let skippedIllustration = false;
+    const addIllustration: AddIllustration = skipIllustrations
+      ? async () => { skippedIllustration = true; }
+      : downloadIllustration;
     try {
       const chunks = isHtml
-        ? await parseHtmlToChunks(content, reportUnsupported)
+        ? await parseHtmlToChunks(content, reportUnsupported, addIllustration, skipIllustrations)
         : await parseProseMirrorToChunks(
           content,
           new Map((data.attachments ?? []).map((a) => [a.name, a.url])),
-          reportUnsupported
+          reportUnsupported,
+          addIllustration
         );
-      if (chunks.length === 0) {
+      if (chunks.length === 0 && !skippedIllustration) {
         throw new Error(`Глава «${chapter.title}» не содержит ни текста, ни иллюстраций.`);
       }
       return { chunks };

@@ -23,6 +23,8 @@ const statusEl = document.getElementById("status") as HTMLDivElement;
 const fromInput = document.getElementById("range-from") as HTMLSelectElement;
 const toInput = document.getElementById("range-to") as HTMLSelectElement;
 const chapterCountEl = document.getElementById("chapter-count") as HTMLParagraphElement;
+const illustrationOption = document.getElementById("illustration-option") as HTMLDivElement;
+const skipIllustrationsInput = document.getElementById("skip-illustrations") as HTMLInputElement;
 const appendOption = document.getElementById("append-option") as HTMLDivElement;
 const appendEnabled = document.getElementById("append-enabled") as HTMLInputElement;
 const appendFileRow = document.getElementById("append-file-row") as HTMLDivElement;
@@ -221,6 +223,7 @@ async function initialize(): Promise<void> {
   if (source.requiresAuth && !token) {
     throw new Error(`Для ${label} нужна авторизация. Войдите в аккаунт на сайте и откройте popup снова.`);
   }
+  illustrationOption.hidden = key !== "ranobelib";
   form.hidden = false;
 
   const fingerprint = await tokenFingerprint(token);
@@ -303,6 +306,7 @@ form.addEventListener("submit", async (event) => {
       chapters: selected,
       branchId,
       ...(showMetrics && { showMetrics }),
+      ...(currentKey === "ranobelib" && skipIllustrationsInput.checked && { skipIllustrations: true }),
       ...(appendFileId && { appendFileId }),
     });
     await ext.tabs.create({ url: chrome.runtime.getURL(`job/index.html?plan=${encodeURIComponent(planId)}`) });

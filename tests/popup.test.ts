@@ -93,6 +93,7 @@ test("popup requires a translation, resets its range, and stores only the select
   assert.deepEqual(filteredPlan.chapters, [chapters[2], chapters[4]]);
   assert.equal(filteredPlan.branchId, 41);
   assert.equal(filteredPlan.showMetrics, undefined);
+  assert.equal(filteredPlan.skipIllustrations, undefined);
   assert.equal([...session.stored.keys()].some((key) => key.startsWith("job-plan:")), false);
   element("volumes-all").checked = false;
   await element("volumes-all").trigger("change");

@@ -51,6 +51,8 @@ test("popup restores volumes from cache and submits complete selected volumes in
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(element("branch").value, "default");
   assert.equal(element("show-metrics").checked, true);
+  assert.equal(element("illustration-option").hidden, false);
+  assert.equal(element("skip-illustrations").checked, false);
   assert.equal(element("volumes-all").checked, true);
   assert.equal(element("range-to").value, "3");
   assert.equal(element("chapter-count").textContent, "Найдено глав: 4");
@@ -58,6 +60,7 @@ test("popup restores volumes from cache and submits complete selected volumes in
   volumeTen.checked = false;
   await volumeTen.trigger("change");
   assert.deepEqual(element("range-from").children.map((option) => option.textContent), ["Первая", "Вторая", "Четвёртая"]);
+  element("skip-illustrations").checked = true;
   await element("settings-form").trigger("submit");
   await closed.promise;
   const plan = [...session.stored.entries()].find(([key]) => key.startsWith("job-plan:"))![1] as JobPlan;
@@ -65,6 +68,7 @@ test("popup restores volumes from cache and submits complete selected volumes in
   assert.equal(plan.meta.title, "Книга");
   assert.equal(plan.branchId, null);
   assert.equal(plan.showMetrics, true);
+  assert.equal(plan.skipIllustrations, true);
   assert.equal(fetchChapters.mock.callCount(), 0);
   assert.equal(fetchTitle.mock.callCount(), 0);
 });

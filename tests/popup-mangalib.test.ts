@@ -52,6 +52,7 @@ test("MangaLib popup reads the DOM heading even when Open Graph contains the sit
   await ready.promise;
 
   assert.equal(elements.source!.textContent, `MangaLib: ${title}`);
+  assert.equal(elements["illustration-option"]!.hidden, true);
   assert.equal(elements["chapter-count"]!.textContent, "Найдено глав: 1");
   assert.equal(requests.mock.callCount(), 1);
   assert.equal((session.stored.get("popup-data:5") as { meta: { title: string } }).meta.title, title);

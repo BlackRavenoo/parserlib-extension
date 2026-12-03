@@ -10,6 +10,7 @@ export interface JobPlan {
   appendFileId?: string;
   branchId?: number | null;
   showMetrics?: boolean;
+  skipIllustrations?: boolean;
 }
 
 const PLAN_KEY_PREFIX = "job-plan:";
