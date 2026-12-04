@@ -3,6 +3,7 @@ import type { Book, BookChapter, Exporter } from "./types";
 import { escapeXml, isBookIdentity } from "./helpers";
 import { renderTextChunk } from "./text";
 import type { BookIdentity } from "../core/models";
+import { generateEpub } from "./epub-output";
 
 const IDENTITY_FILE = "META-INF/parserlib.json";
 
@@ -190,7 +191,7 @@ async function openExisting(file: Blob, title: string, identity?: BookIdentity):
 const epubExporter: Exporter = {
   extension: "epub",
 
-  async export(book: Book): Promise<Blob> {
+  async export(book: Book, _reportPages, registerCleanup): Promise<Blob> {
     const { default: JSZip } = await import("jszip");
     const zip = new JSZip();
 
@@ -287,8 +288,7 @@ const epubExporter: Exporter = {
 </ncx>`
     );
 
-    const content = await zip.generateAsync({ type: "uint8array" });
-    return new Blob([content.buffer as ArrayBuffer], { type: "application/epub+zip" });
+    return generateEpub(zip, registerCleanup);
   },
 
   async inspectExisting(file: Blob, title: string, identity?: BookIdentity): Promise<Set<number>> {
@@ -296,7 +296,7 @@ const epubExporter: Exporter = {
     return ids;
   },
 
-  async append(book: Book, file: Blob): Promise<Blob> {
+  async append(book: Book, file: Blob, registerCleanup): Promise<Blob> {
     const { zip, ids, titles, opf, nav, ncx } = await openExisting(file, book.title, book.identity);
     const chapters = [...book.chapters].sort((a, b) => a.id - b.id);
     if (chapters.some((chapter) => !Number.isSafeInteger(chapter.id) || chapter.id < 0)) {
@@ -334,7 +334,7 @@ const epubExporter: Exporter = {
     zip.file("OEBPS/nav.xhtml", replaceSection(nav, "ol", navItems));
     zip.file("OEBPS/toc.ncx", replaceSection(ncx, "navMap", ncxItems));
 
-    return zip.generateAsync({ type: "blob", mimeType: "application/epub+zip" });
+    return generateEpub(zip, registerCleanup);
   },
 };
 

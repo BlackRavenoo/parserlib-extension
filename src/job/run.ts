@@ -4,7 +4,7 @@ import { takeAppendFile } from "../lib/append-file";
 import { chaptersToAppend } from "../lib/append-plan";
 import { getSource } from "../sources/registry";
 import { getExporter, getFormat } from "../export/registry";
-import type { Book, BookChapter, ExportPageMetrics } from "../export/types";
+import type { Book, BookChapter, ExportPageMetrics, RegisterExportCleanup } from "../export/types";
 import { sanitizeFilename } from "../export/helpers";
 
 export interface JobMetrics {
@@ -15,6 +15,7 @@ export interface JobMetrics {
     finishedAt: number;
     durationMs: number;
     outputBytes?: number;
+    temporaryFile?: true;
     pageMetrics?: ExportPageMetrics;
   };
 }
@@ -158,38 +159,47 @@ export async function runJob(planId: string, view: JobView): Promise<void> {
 
   let blob: Blob | undefined;
   let pageMetrics: ExportPageMetrics | undefined;
+  let cleanupExport: (() => Promise<void>) | undefined;
+  const registerCleanup: RegisterExportCleanup = (cleanup) => { cleanupExport = cleanup; };
   const reportPages = (value: ExportPageMetrics) => { pageMetrics = value; };
   const started = showMetrics ? performance.now() : undefined;
   try {
-    blob = appendFile ? await exporter.append!(book, appendFile) : await exporter.export(book, showMetrics ? reportPages : undefined);
-  } finally {
-    if (started !== undefined) {
-      const finished = performance.now();
-      view.showMetrics({
-        ...metrics,
-        assembly: {
-          startedAt: performance.timeOrigin + started,
-          finishedAt: performance.timeOrigin + finished,
-          durationMs: finished - started,
-          outputBytes: blob?.size,
-          ...(pageMetrics && { pageMetrics }),
-        },
-      });
+    try {
+      blob = appendFile
+        ? await exporter.append!(book, appendFile, registerCleanup)
+        : await exporter.export(book, showMetrics ? reportPages : undefined, registerCleanup);
+    } finally {
+      if (started !== undefined) {
+        const finished = performance.now();
+        view.showMetrics({
+          ...metrics,
+          assembly: {
+            startedAt: performance.timeOrigin + started,
+            finishedAt: performance.timeOrigin + finished,
+            durationMs: finished - started,
+            outputBytes: blob?.size,
+            ...(cleanupExport && { temporaryFile: true }),
+            ...(pageMetrics && { pageMetrics }),
+          },
+        });
+      }
     }
-  }
 
-  setStatus("Сохраняю файл…", downloaded, chapters.length);
-  const objectUrl = URL.createObjectURL(blob);
-  try {
-    const downloadId = await ext.downloads.download({
-      url: objectUrl,
-      filename: `${sanitizeFilename(plan.meta.title)}.${exporter.extension}`,
-      saveAs: false,
-      conflictAction: "uniquify",
-    });
-    await ext.downloads.waitForCompletion(downloadId);
+    setStatus("Сохраняю файл…", downloaded, chapters.length);
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const downloadId = await ext.downloads.download({
+        url: objectUrl,
+        filename: `${sanitizeFilename(plan.meta.title)}.${exporter.extension}`,
+        saveAs: false,
+        conflictAction: "uniquify",
+      });
+      await ext.downloads.waitForCompletion(downloadId);
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
   } finally {
-    URL.revokeObjectURL(objectUrl);
+    await cleanupExport?.();
   }
 
   barEl.max = chapters.length;

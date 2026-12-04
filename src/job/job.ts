@@ -23,6 +23,7 @@ function showMetrics({ imageBytes, originalFileBytes, assembly }: JobMetrics): v
       : `${formatNumber.format(assembly.durationMs / 1000)} с`;
     lines.push(`Время экспорта — ${duration}`);
     if (assembly.outputBytes !== undefined) lines.push(`Размер результата — ${formatBytes(assembly.outputBytes)}`);
+    if (assembly.temporaryFile) lines.push("Сборка EPUB — во временный файл (OPFS)");
     if (assembly.pageMetrics) {
       const { totalPages, pagesWithoutCanvas } = assembly.pageMetrics;
       lines.push(`Страниц PDF без canvas — ${pagesWithoutCanvas} из ${totalPages}`);

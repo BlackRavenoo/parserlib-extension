@@ -11,7 +11,7 @@ import { ext } from "../src/lib/browser";
 import { getSource } from "../src/sources/registry";
 import { CdnlibsApi } from "../src/sources/cdnlibs";
 import { getExporter } from "../src/export/registry";
-import type { Book, ExportPageMetrics } from "../src/export/types";
+import type { Book, ExportPageMetrics, RegisterExportCleanup } from "../src/export/types";
 import fb2Exporter from "../src/export/fb2";
 import type { ChapterContent, ChapterRef } from "../src/sources/types";
 import { mockSession, setGlobal } from "./helpers/extension";
@@ -58,7 +58,9 @@ async function setup(t: TestContext, overrides: Partial<JobPlan> = {}) {
   const fetchChapters = t.mock.method(source, "fetchChapters");
   const getManga = t.mock.method(CdnlibsApi.prototype, "getManga", async () => ({ id: 123, name: "Книга", rus_name: "Книга" }));
   const blob = new Blob(["готовая книга"], { type: "application/epub+zip" });
-  const exportBook = t.mock.method(exporter, "export", async (_book: Book, _reportPages?: (pages: ExportPageMetrics) => void) => blob);
+  const exportBook = t.mock.method(exporter, "export", async (
+    _book: Book, _reportPages?: (pages: ExportPageMetrics) => void, _registerCleanup?: RegisterExportCleanup
+  ) => blob);
   const download = t.mock.method(ext.downloads, "download", async (_options: chrome.downloads.DownloadOptions) => 42);
   const waitForCompletion = t.mock.method(ext.downloads, "waitForCompletion", async (_id: number) => {});
   const createUrl = t.mock.method(URL, "createObjectURL", (_blob: Blob) => "blob:test-job");
@@ -174,6 +176,30 @@ test("job reports image bytes and times only the exporter", async (t) => {
     durationMs: 80,
     outputBytes: job.blob.size,
   });
+});
+
+test("job keeps the temporary EPUB until the browser finishes or fails saving", async (t) => {
+  for (const downloadFails of [false, true]) {
+    await t.test(downloadFails ? "save fails" : "save finishes", async (t) => {
+      const job = await setup(t);
+      const cleanup = t.mock.fn(async () => {
+        assert.equal(job.revokeUrl.mock.callCount(), 1);
+      });
+      job.exportBook.mock.mockImplementation(async (_book, _reportPages, registerCleanup) => {
+        registerCleanup!(cleanup);
+        return job.blob;
+      });
+      job.waitForCompletion.mock.mockImplementation(async () => {
+        assert.equal(cleanup.mock.callCount(), 0);
+        if (downloadFails) throw new Error("Сохранение прервано.");
+      });
+
+      if (downloadFails) await assert.rejects(job.run(), /Сохранение прервано/);
+      else await job.run();
+      assert.equal(cleanup.mock.callCount(), 1);
+      assert.equal(job.metrics.at(-1)?.assembly?.temporaryFile, true);
+    });
+  }
 });
 
 test("job downloads without reporting metrics when the plan does not enable them", async (t) => {
