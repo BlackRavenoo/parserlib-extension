@@ -11,7 +11,7 @@ import { ext } from "../src/lib/browser";
 import { getSource } from "../src/sources/registry";
 import { CdnlibsApi } from "../src/sources/cdnlibs";
 import { getExporter } from "../src/export/registry";
-import type { Book, ExportPageMetrics, RegisterExportCleanup } from "../src/export/types";
+import type { Book, ExportPageMetrics } from "../src/export/types";
 import fb2Exporter from "../src/export/fb2";
 import type { ChapterContent, ChapterRef } from "../src/sources/types";
 import { mockSession, setGlobal } from "./helpers/extension";
@@ -58,9 +58,7 @@ async function setup(t: TestContext, overrides: Partial<JobPlan> = {}) {
   const fetchChapters = t.mock.method(source, "fetchChapters");
   const getManga = t.mock.method(CdnlibsApi.prototype, "getManga", async () => ({ id: 123, name: "Книга", rus_name: "Книга" }));
   const blob = new Blob(["готовая книга"], { type: "application/epub+zip" });
-  const exportBook = t.mock.method(exporter, "export", async (
-    _book: Book, _reportPages?: (pages: ExportPageMetrics) => void, _registerCleanup?: RegisterExportCleanup
-  ) => blob);
+  const exportBook = t.mock.method(exporter, "export", async (_book: Book, _reportPages?: (pages: ExportPageMetrics) => void) => blob);
   const download = t.mock.method(ext.downloads, "download", async (_options: chrome.downloads.DownloadOptions) => 42);
   const waitForCompletion = t.mock.method(ext.downloads, "waitForCompletion", async (_id: number) => {});
   const createUrl = t.mock.method(URL, "createObjectURL", (_blob: Blob) => "blob:test-job");
@@ -185,9 +183,9 @@ test("job keeps the temporary EPUB until the browser finishes or fails saving", 
       const cleanup = t.mock.fn(async () => {
         assert.equal(job.revokeUrl.mock.callCount(), 1);
       });
-      job.exportBook.mock.mockImplementation(async (_book, _reportPages, registerCleanup) => {
-        registerCleanup!(cleanup);
-        return job.blob;
+      t.mock.method(job.exporter, "openChapterExport", async (_book, registerCleanup) => {
+        registerCleanup(cleanup);
+        return { addChapter: async () => {}, finish: async () => job.blob };
       });
       job.waitForCompletion.mock.mockImplementation(async () => {
         assert.equal(cleanup.mock.callCount(), 0);
@@ -198,8 +196,61 @@ test("job keeps the temporary EPUB until the browser finishes or fails saving", 
       else await job.run();
       assert.equal(cleanup.mock.callCount(), 1);
       assert.equal(job.metrics.at(-1)?.assembly?.temporaryFile, true);
+      assert.equal(job.metrics.at(-1)?.assembly?.streamedChapters, true);
+      assert.equal(job.exportBook.mock.callCount(), 0);
     });
   }
+});
+
+test("job waits for a chapter to be written before fetching and saves completed chapters after a network error", { timeout: 5000 }, async (t) => {
+  const job = await setup(t);
+  const started = Promise.withResolvers<void>();
+  const written = Promise.withResolvers<void>();
+  const addChapter = t.mock.fn(async (_chapter: Book["chapters"][number]) => {
+    started.resolve();
+    await written.promise;
+  });
+  const finish = t.mock.fn(async () => job.blob);
+  const cleanup = t.mock.fn(async () => {});
+  t.mock.method(job.exporter, "openChapterExport", async (_book, registerCleanup) => {
+    registerCleanup(cleanup);
+    return { addChapter, finish };
+  });
+  job.fetchChapter.mock.mockImplementation(async (chapter) => {
+    if (chapter.id === 9) throw new Error("Сеть отключена.");
+    return content(chapter);
+  });
+
+  const pending = job.run();
+  await started.promise;
+  assert.equal(job.fetchChapter.mock.callCount(), 1);
+  assert.equal(finish.mock.callCount(), 0);
+  written.resolve();
+  await pending;
+
+  assert.deepEqual(job.fetchChapter.mock.calls.map(({ arguments: [chapter] }) => chapter.id), [7, 9]);
+  assert.deepEqual(addChapter.mock.calls.map(({ arguments: [chapter] }) => chapter.id), [7]);
+  assert.equal(finish.mock.callCount(), 1);
+  assert.equal(cleanup.mock.callCount(), 1);
+  assert.equal(job.download.mock.callCount(), 1);
+  assert.match(job.view.status.textContent, /Файл сохранён с главами 1–1 из 3/);
+  assert.equal(job.metrics.at(-1)?.imageBytes, 1);
+});
+
+test("job aborts a chapter write failure before fetching more chapters or saving the EPUB", async (t) => {
+  const job = await setup(t);
+  const finish = t.mock.fn(async () => job.blob);
+  const cleanup = t.mock.fn(async () => {});
+  t.mock.method(job.exporter, "openChapterExport", async (_book, registerCleanup) => {
+    registerCleanup(cleanup);
+    return { addChapter: async () => { throw new Error("Ошибка записи."); }, finish };
+  });
+
+  await assert.rejects(job.run(), /Ошибка записи/);
+  assert.equal(job.fetchChapter.mock.callCount(), 1);
+  assert.equal(finish.mock.callCount(), 0);
+  assert.equal(job.download.mock.callCount(), 0);
+  assert.equal(cleanup.mock.callCount(), 1);
 });
 
 test("job downloads without reporting metrics when the plan does not enable them", async (t) => {

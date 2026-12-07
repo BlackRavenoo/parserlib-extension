@@ -16,6 +16,7 @@ export interface JobMetrics {
     durationMs: number;
     outputBytes?: number;
     temporaryFile?: true;
+    streamedChapters?: true;
     pageMetrics?: ExportPageMetrics;
   };
 }
@@ -84,90 +85,98 @@ export async function runJob(planId: string, view: JobView): Promise<void> {
     }
   }
 
-  const bookChapters: BookChapter[] = [];
-  let imageBytes = 0;
+  const bookMetadata = {
+    title: plan.meta.title,
+    author: plan.meta.author,
+    ...(identity && { identity }),
+  };
   let failure: Error | null = null;
+  let downloaded = 0;
+  let cleanupExport: (() => Promise<void>) | undefined;
+  const registerCleanup: RegisterExportCleanup = (cleanup) => { cleanupExport = cleanup; };
+  try {
+    const streamingStarted = showMetrics ? performance.now() : undefined;
+    const chapterExport = appendFile ? undefined : await exporter.openChapterExport?.(bookMetadata, registerCleanup);
+    const bookChapters: BookChapter[] = [];
+    let imageBytes = 0;
 
-  for (let i = 0; i < chapters.length; i++) {
-    const chapterRef = chapters[i]!;
-    setStatus(`Скачиваю главы: ${i + 1}/${chapters.length}`, i, chapters.length);
+    for (const chapterRef of chapters) {
+      setStatus(`Скачиваю главы: ${downloaded + 1}/${chapters.length}`, downloaded, chapters.length);
 
-    try {
-      const content = await source.fetchChapter(chapterRef, plan.token, chapterOptions);
-      bookChapters.push({ id: chapterRef.id, title: chapterRef.title, chunks: content.chunks });
+      let content;
+      try {
+        content = await source.fetchChapter(chapterRef, plan.token, chapterOptions);
+      } catch (err) {
+        failure = err instanceof Error ? err : new Error(String(err));
+        console.error(`[parserlib] глава ${chapterRef.id} не скачана`, failure);
+        break;
+      }
+
+      const chapter = { id: chapterRef.id, title: chapterRef.title, chunks: content.chunks };
+      if (chapterExport) await chapterExport.addChapter(chapter);
+      else bookChapters.push(chapter);
+      downloaded++;
       if (showMetrics) {
         for (const chunk of content.chunks) {
           if (chunk.kind === "image") imageBytes += chunk.data.byteLength;
         }
+        view.showMetrics({ imageBytes, originalFileBytes: appendFile?.size });
       }
-    } catch (err) {
-      failure = err instanceof Error ? err : new Error(String(err));
-      console.error(`[parserlib] глава ${chapterRef.id} не скачана`, failure);
-      break;
     }
-    if (showMetrics) view.showMetrics({ imageBytes, originalFileBytes: appendFile?.size });
-  }
 
-  if (failure && bookChapters.length === 0) {
-    throw new Error(
-      appendFile
-        ? `Первая новая глава не скачалась, исходный файл не изменён. Причина: ${failure.message}`
-        : `Первая глава не скачалась, сохранять нечего. Причина: ${failure.message}`
-    );
-  }
+    if (failure && downloaded === 0) {
+      throw new Error(
+        appendFile
+          ? `Первая новая глава не скачалась, исходный файл не изменён. Причина: ${failure.message}`
+          : `Первая глава не скачалась, сохранять нечего. Причина: ${failure.message}`
+      );
+    }
 
-  const downloaded = bookChapters.length;
-
-  let coverImage: { data: Uint8Array; mime: string } | undefined;
-  if (!appendFile && (plan.meta.coverUrl || source.resolveCoverUrl)) {
-    setStatus("Скачиваю обложку…", downloaded, chapters.length);
-    try {
-      const coverUrl = source.resolveCoverUrl
-        ? await source.resolveCoverUrl(chapters[0]?.slug, plan.token, plan.meta.coverUrl)
-        : plan.meta.coverUrl;
-      if (coverUrl) {
-        const res = await fetch(coverUrl);
-        if (res.ok) {
-          coverImage = {
-            data: new Uint8Array(await res.arrayBuffer()),
-            mime: res.headers.get("content-type") ?? "image/jpeg",
-          };
-        } else {
-          console.warn(`[parserlib] обложка не скачалась: HTTP ${res.status}`);
+    let coverImage: Book["coverImage"];
+    if (!appendFile && (plan.meta.coverUrl || source.resolveCoverUrl)) {
+      setStatus("Скачиваю обложку…", downloaded, chapters.length);
+      try {
+        const coverUrl = source.resolveCoverUrl
+          ? await source.resolveCoverUrl(chapters[0]?.slug, plan.token, plan.meta.coverUrl)
+          : plan.meta.coverUrl;
+        if (coverUrl) {
+          const res = await fetch(coverUrl);
+          if (res.ok) {
+            coverImage = {
+              data: new Uint8Array(await res.arrayBuffer()),
+              mime: res.headers.get("content-type") ?? "image/jpeg",
+            };
+          } else {
+            console.warn(`[parserlib] обложка не скачалась: HTTP ${res.status}`);
+          }
         }
+      } catch (err) {
+        console.warn("[parserlib] обложка не скачалась", err);
       }
-    } catch (err) {
-      console.warn("[parserlib] обложка не скачалась", err);
     }
-  }
 
-  const book: Book = {
-    title: plan.meta.title,
-    author: plan.meta.author,
-    coverImage,
-    chapters: bookChapters,
-    ...(identity && { identity }),
-  };
-  imageBytes += coverImage?.data.byteLength ?? 0;
-  const metrics = { imageBytes, originalFileBytes: appendFile?.size };
-  if (showMetrics) view.showMetrics(metrics);
-  setStatus(
-    failure ? `Скачано глав: ${downloaded} из ${chapters.length}. Собираю файл…` : "Собираю файл…",
-    downloaded,
-    chapters.length
-  );
+    imageBytes += coverImage?.data.byteLength ?? 0;
+    const metrics = { imageBytes, originalFileBytes: appendFile?.size };
+    if (showMetrics) view.showMetrics(metrics);
+    setStatus(
+      failure ? `Скачано глав: ${downloaded} из ${chapters.length}. Собираю файл…` : "Собираю файл…",
+      downloaded,
+      chapters.length
+    );
 
-  let blob: Blob | undefined;
-  let pageMetrics: ExportPageMetrics | undefined;
-  let cleanupExport: (() => Promise<void>) | undefined;
-  const registerCleanup: RegisterExportCleanup = (cleanup) => { cleanupExport = cleanup; };
-  const reportPages = (value: ExportPageMetrics) => { pageMetrics = value; };
-  const started = showMetrics ? performance.now() : undefined;
-  try {
+    let blob: Blob | undefined;
+    let pageMetrics: ExportPageMetrics | undefined;
+    const reportPages = (value: ExportPageMetrics) => { pageMetrics = value; };
+    const started = chapterExport ? streamingStarted : (showMetrics ? performance.now() : undefined);
     try {
-      blob = appendFile
-        ? await exporter.append!(book, appendFile, registerCleanup)
-        : await exporter.export(book, showMetrics ? reportPages : undefined, registerCleanup);
+      if (chapterExport) {
+        blob = await chapterExport.finish(coverImage);
+      } else {
+        const book: Book = { ...bookMetadata, coverImage, chapters: bookChapters };
+        blob = appendFile
+          ? await exporter.append!(book, appendFile, registerCleanup)
+          : await exporter.export(book, showMetrics ? reportPages : undefined);
+      }
     } finally {
       if (started !== undefined) {
         const finished = performance.now();
@@ -179,6 +188,7 @@ export async function runJob(planId: string, view: JobView): Promise<void> {
             durationMs: finished - started,
             outputBytes: blob?.size,
             ...(cleanupExport && { temporaryFile: true }),
+            ...(chapterExport && { streamedChapters: true }),
             ...(pageMetrics && { pageMetrics }),
           },
         });

@@ -21,15 +21,17 @@ function showMetrics({ imageBytes, originalFileBytes, assembly }: JobMetrics): v
     const duration = assembly.durationMs < 1 ? "< 1 мс"
       : assembly.durationMs < 1000 ? `${formatNumber.format(assembly.durationMs)} мс`
       : `${formatNumber.format(assembly.durationMs / 1000)} с`;
-    lines.push(`Время экспорта — ${duration}`);
+    lines.push(`Время ${assembly.streamedChapters ? "скачивания и сборки" : "экспорта"} — ${duration}`);
     if (assembly.outputBytes !== undefined) lines.push(`Размер результата — ${formatBytes(assembly.outputBytes)}`);
-    if (assembly.temporaryFile) lines.push("Сборка EPUB — во временный файл (OPFS)");
+    if (assembly.temporaryFile) {
+      lines.push(assembly.streamedChapters ? "Сборка EPUB — по главам во временный файл (OPFS)" : "Сборка EPUB — во временный файл (OPFS)");
+    }
     if (assembly.pageMetrics) {
       const { totalPages, pagesWithoutCanvas } = assembly.pageMetrics;
       lines.push(`Страниц PDF без canvas — ${pagesWithoutCanvas} из ${totalPages}`);
     }
     lines.push(
-      "Интервал экспорта (UTC)",
+      assembly.streamedChapters ? "Интервал скачивания и сборки (UTC)" : "Интервал экспорта (UTC)",
       `${new Date(assembly.startedAt).toISOString()} ${new Date(assembly.finishedAt).toISOString()}`
     );
   }

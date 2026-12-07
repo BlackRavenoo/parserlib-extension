@@ -6,6 +6,7 @@ import { getFormat, listFormats } from "../src/export/registry";
 import { chaptersToAppend } from "../src/lib/append-plan";
 import type { Book } from "../src/export/types";
 import type { ChapterRef } from "../src/sources/types";
+import { setGlobal } from "./helpers/globals";
 
 const firstBook: Book = {
   title: "Книга & главы",
@@ -31,6 +32,45 @@ const nextBook: Book = {
     },
   ],
 };
+
+test("EPUB written one chapter at a time has a compatible ZIP header and can be appended", async (t) => {
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  const writer = new WritableStream<Uint8Array>({ write(bytes) { parts.push(new Uint8Array(bytes)); } });
+  const removeEntry = t.mock.fn(async () => {});
+  setGlobal(t, "navigator", { storage: { getDirectory: async () => ({
+    getFileHandle: async () => ({
+      createWritable: async () => writer,
+      getFile: async () => new File(parts, "test.epub"),
+    }),
+    removeEntry,
+  }) } });
+  const identity = { sourceKey: "ranobelib", titleId: "123", branchId: 7 };
+  const register = t.mock.fn((_cleanup: () => Promise<void>) => {});
+  const epub = await epubExporter.openChapterExport!({ title: firstBook.title, identity }, register);
+  assert.ok(epub);
+  const initialParts = parts.length;
+  await epub.addChapter({ ...nextBook.chapters[0]!, id: 1 });
+  assert.ok(parts.length > initialParts);
+  const blob = await epub.finish({ data: Uint8Array.of(9, 8), mime: "image/jpeg" });
+  assert.equal(blob.type, "application/epub+zip");
+  const bytes = await blob.arrayBuffer();
+  const header = new DataView(bytes);
+  assert.equal(header.getUint32(0, true), 0x04034b50);
+  assert.equal(header.getUint16(6, true) & 8, 0);
+  assert.equal(header.getUint16(8, true), 0);
+  assert.equal(header.getUint16(26, true), 8);
+  assert.equal(header.getUint16(28, true), 0);
+  assert.equal(new TextDecoder().decode(bytes.slice(30, 38)), "mimetype");
+  const zip = await JSZip.loadAsync(bytes, { checkCRC32: true });
+  assert.deepEqual(await zip.file("OEBPS/images/img_1_1.jpg")!.async("uint8array"), Uint8Array.of(1, 2, 3));
+  assert.deepEqual(await zip.file("OEBPS/images/cover.jpg")!.async("uint8array"), Uint8Array.of(9, 8));
+  assert.deepEqual(await epubExporter.inspectExisting!(blob, firstBook.title, identity), new Set([1]));
+  const appended = await epubExporter.append!({ ...nextBook, identity }, blob);
+  assert.deepEqual(await epubExporter.inspectExisting!(appended, firstBook.title, identity), new Set([1, 2]));
+  assert.equal(removeEntry.mock.callCount(), 0);
+  await register.mock.calls[0]!.arguments[0]();
+  assert.equal(removeEntry.mock.callCount(), 1);
+});
 
 test("format capabilities are exposed by the registry", () => {
   assert.deepEqual(listFormats().map(({ key, supportsAppend }) => [key, supportsAppend]), [

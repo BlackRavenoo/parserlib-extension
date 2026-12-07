@@ -21,6 +21,7 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "@zip.js/zip.js": "2.25.1",
     "jszip": "^3.10.2",
     "saxes": "^6.0.0"
   }
