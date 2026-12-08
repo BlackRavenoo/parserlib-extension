@@ -33,7 +33,10 @@ test("writes identical ZIP bytes to OPFS in blocks and returns a file for downlo
     };
   });
   const removeEntry = t.mock.fn(async (_name: string) => {});
-  setGlobal(t, "navigator", { storage: { getDirectory: async () => ({ getFileHandle, removeEntry }) } });
+  setGlobal(t, "navigator", {
+    locks: navigator.locks,
+    storage: { getDirectory: async () => ({ getFileHandle, removeEntry, async *values() {} }) },
+  });
   const register = t.mock.fn((_cleanup: () => Promise<void>) => {});
   const accumulate = t.mock.method(zip, "generateAsync");
 
@@ -59,8 +62,9 @@ test("aborts a failed OPFS write and removes the partial file without rebuilding
       createWritable: async () => ({ abort, write: async () => { throw failure; } }),
     }),
     removeEntry,
+    async *values() {},
   };
-  setGlobal(t, "navigator", { storage: { getDirectory: async () => root } });
+  setGlobal(t, "navigator", { locks: navigator.locks, storage: { getDirectory: async () => root } });
   const register = t.mock.fn();
   const accumulate = t.mock.method(zip, "generateAsync");
 
@@ -74,7 +78,10 @@ test("aborts a failed OPFS write and removes the partial file without rebuilding
 test("falls back to a normal Blob when access to OPFS is blocked", async (t) => {
   const zip = new JSZip();
   zip.file("mimetype", "application/epub+zip");
-  setGlobal(t, "navigator", { storage: { getDirectory: async () => { throw new DOMException("OPFS", "SecurityError"); } } });
+  setGlobal(t, "navigator", {
+    locks: navigator.locks,
+    storage: { getDirectory: async () => { throw new DOMException("OPFS", "SecurityError"); } },
+  });
   t.mock.method(console, "warn", () => {});
   const register = t.mock.fn();
 

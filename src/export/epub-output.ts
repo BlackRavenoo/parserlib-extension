@@ -1,5 +1,6 @@
 import type JSZip from "jszip";
 import type { RegisterExportCleanup } from "./types";
+import { openTemporaryEpub } from "../lib/epub-temp";
 
 const EPUB_MIME = "application/epub+zip";
 const BLOCK_BYTES = 1024 ** 2;
@@ -49,51 +50,6 @@ async function writeZip(zip: JSZip, file: FileSystemWritableFileStream): Promise
     },
     close: flush,
   }));
-}
-
-export async function openTemporaryEpub(): Promise<{
-  writer: FileSystemWritableFileStream;
-  finish(): Promise<Blob>;
-  cleanup(): Promise<void>;
-} | undefined> {
-  const storage = globalThis.navigator?.storage;
-  if (typeof storage?.getDirectory !== "function") return;
-
-  const name = `parserlib-export-${crypto.randomUUID()}.epub`;
-  let remove: (() => Promise<void>) | undefined;
-  try {
-    const root = await storage.getDirectory();
-    const handle = await root.getFileHandle(name, { create: true });
-    const removeFile = async () => {
-      await root.removeEntry(name).catch((error) => console.warn("[parserlib] временный EPUB не удалён", error));
-    };
-    remove = removeFile;
-    if (typeof handle.createWritable !== "function") return;
-    const writer = await handle.createWritable();
-    let closed = false;
-    remove = undefined;
-    return {
-      writer,
-      async finish() {
-        await writer.close();
-        closed = true;
-        const file = await handle.getFile();
-        return file.type === EPUB_MIME ? file : file.slice(0, file.size, EPUB_MIME);
-      },
-      async cleanup() {
-        if (!closed) await writer.abort().catch(() => {});
-        await removeFile();
-      },
-    };
-  } catch (error) {
-    if (!(error instanceof DOMException) ||
-        !["NotSupportedError", "NotAllowedError", "SecurityError"].includes(error.name)) {
-      throw error;
-    }
-    console.warn("[parserlib] файловое хранилище недоступно, EPUB собирается в памяти", error);
-  } finally {
-    await remove?.();
-  }
 }
 
 export async function generateEpub(zip: JSZip, registerCleanup?: RegisterExportCleanup): Promise<Blob> {

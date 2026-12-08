@@ -2,6 +2,7 @@ import { ext } from "../lib/browser";
 import { patchApiHeaders } from "../lib/headers";
 import { removeJobPlan, storeJobPlan } from "../lib/job-plan";
 import { removeAppendFile, storeAppendFile } from "../lib/append-file";
+import { cleanupOrphanedEpubs } from "../lib/epub-temp";
 import { getPopupData, storePopupData, tokenFingerprint } from "../lib/popup-cache";
 import { getFormat, listFormats } from "../export/registry";
 import { getSourceByUrl, resolveKeyByUrl } from "../sources/registry";
@@ -321,4 +322,5 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
+void cleanupOrphanedEpubs();
 initialize().catch(showError);

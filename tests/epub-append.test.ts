@@ -37,13 +37,17 @@ test("EPUB written one chapter at a time has a compatible ZIP header and can be 
   const parts: Uint8Array<ArrayBuffer>[] = [];
   const writer = new WritableStream<Uint8Array>({ write(bytes) { parts.push(new Uint8Array(bytes)); } });
   const removeEntry = t.mock.fn(async () => {});
-  setGlobal(t, "navigator", { storage: { getDirectory: async () => ({
-    getFileHandle: async () => ({
-      createWritable: async () => writer,
-      getFile: async () => new File(parts, "test.epub"),
-    }),
-    removeEntry,
-  }) } });
+  setGlobal(t, "navigator", {
+    locks: navigator.locks,
+    storage: { getDirectory: async () => ({
+      getFileHandle: async () => ({
+        createWritable: async () => writer,
+        getFile: async () => new File(parts, "test.epub"),
+      }),
+      removeEntry,
+      async *values() {},
+    }) },
+  });
   const identity = { sourceKey: "ranobelib", titleId: "123", branchId: 7 };
   const register = t.mock.fn((_cleanup: () => Promise<void>) => {});
   const epub = await epubExporter.openChapterExport!({ title: firstBook.title, identity }, register);

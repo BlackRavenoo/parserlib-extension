@@ -3,7 +3,8 @@ import type { Book, BookChapter, ChapterExport, Exporter } from "./types";
 import { escapeXml, isBookIdentity } from "./helpers";
 import { renderTextChunk } from "./text";
 import type { BookIdentity } from "../core/models";
-import { generateEpub, openTemporaryEpub } from "./epub-output";
+import { generateEpub } from "./epub-output";
+import { openTemporaryEpub } from "../lib/epub-temp";
 
 const IDENTITY_FILE = "META-INF/parserlib.json";
 

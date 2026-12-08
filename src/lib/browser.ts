@@ -14,6 +14,12 @@ function promisify<T>(fn: (cb: (result: T) => void) => void): Promise<T> {
   });
 }
 
+function searchDownloads(query: chrome.downloads.DownloadQuery): Promise<chrome.downloads.DownloadItem[]> {
+  return hasNativeBrowser
+    ? browser!.downloads.search(query)
+    : promisify((cb) => chrome.downloads.search(query, cb));
+}
+
 function waitForDownload(id: number): Promise<void> {
   const downloads = (hasNativeBrowser ? browser! : chrome).downloads;
   let removeListeners: (() => void) | undefined;
@@ -41,10 +47,7 @@ function waitForDownload(id: number): Promise<void> {
     downloads.onChanged.addListener(onChanged);
     downloads.onErased.addListener(onErased);
 
-    const search = hasNativeBrowser
-      ? downloads.search({ id })
-      : promisify<chrome.downloads.DownloadItem[]>((cb) => downloads.search({ id }, cb));
-    void search.then(([item]) => {
+    void searchDownloads({ id }).then(([item]) => {
       if (item) checkState(item.state, item.error);
       else reject(new Error("Браузер не нашёл запись о сохранении файла."));
     }, reject);
@@ -100,6 +103,7 @@ export const ext = {
       hasNativeBrowser
         ? browser!.downloads.download(options)
         : promisify((cb) => chrome.downloads.download(options, cb)),
+    search: searchDownloads,
     waitForCompletion: waitForDownload,
   },
 };
